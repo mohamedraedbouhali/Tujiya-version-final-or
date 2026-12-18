@@ -1,0 +1,46 @@
+# Alert rules of the Tujya stack (docs/monitoring.md#alerts), shown in the Alerts tab of
+# Prometheus (http://localhost:9090/alerts). There is no Alertmanager: nobody is paged, the
+# alert is visible in Prometheus and on the Grafana dashboard.
+# Unit tests: infra/prometheus/tests/tujya_test.yml (`promtool test rules`, docs/monitoring.md).
+
+groups:
+  - name: tujya-drift
+    rules:
+      # The drift rule of the API (GET /monitoring/drift) and of the Prefect drift flow: a
+      # statistic drifts when its KS p-value is below ks_alpha (the shift is not chance) AND
+      # its PSI reaches psi_drift (the shift is large). The thresholds come from params.yaml
+      # `drift` through the drift reference: the API exports them as gauges, so this rule
+      # never hard-codes 0.25 or 0.01.
+      - alert: DataDriftDetected
+        expr: |
+          (
+            tujya_drift_psi >= on(job, instance) group_left() tujya_drift_psi_drift_threshold
+          )
+          and on(job, instance, statistic)
+          (
+            tujya_drift_ks_pvalue < on(job, instance) group_left() tujya_drift_ks_alpha
+          )
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data drift on {{ $labels.statistic }} (PSI {{ $value | printf \"%.2f\" }})"
+          description: >-
+            The scanned photos differ from the reference photos on {{ $labels.statistic }}
+            for more than 5 minutes (PSI at or above psi_drift with a KS p-value under
+            ks_alpha). Check GET /monitoring/drift and the Monitoring page; a lasting drift
+            is a reason to retrain (docs/orchestration.md, retraining flow).
+
+  - name: tujya-availability
+    rules:
+      # The API does not answer the scrape (container stopped, crashed or unhealthy).
+      - alert: BackendDown
+        expr: up{job="backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Tujya API is unreachable"
+          description: >-
+            Prometheus could not scrape http://backend:8000/metrics for 1 minute.
+            `docker compose ps backend` and `docker compose logs backend` give the reason.

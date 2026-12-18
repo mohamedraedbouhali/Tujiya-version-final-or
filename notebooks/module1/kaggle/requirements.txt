@@ -1,0 +1,10 @@
+# Packages installed by the Kaggle training notebooks (notebooks/module1/kaggle/detector_*.ipynb,
+# classifier_*.ipynb) on top of the Kaggle image, which already has PyTorch, torchvision,
+# pandas, matplotlib and OpenCV.
+# Same pins as the training venv (src/models/requirements-train.txt).
+ultralytics==8.4.191
+optuna==5.0.0
+onnx>=1.17
+onnxruntime>=1.20
+onnxslim>=0.1.50
+pyyaml>=6.0

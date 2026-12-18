@@ -1,0 +1,732 @@
+schema: '2.0'
+stages:
+  prepare:
+    cmd: python -m src.data.prepare v1
+    deps:
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: src/data/autolabel.py
+      hash: md5
+      md5: c8e4b46309e357ec34a195577c4ab0c9
+      size: 10286
+    - path: src/data/prepare/v1.py
+      hash: md5
+      md5: b1b33e66cbd3156f8ddec0759cc4ed5b
+      size: 7277
+    outs:
+    - path: data/processed/c3pi/datasets
+      hash: md5
+      md5: 5cb2cd2c3526eb63d114a5dbcdb4f032.dir
+      size: 304589012
+      nfiles: 10717
+    - path: data/processed/c3pi/labels
+      hash: md5
+      md5: c3021cce1b2777d1873c446aa368b54a.dir
+      size: 499041
+      nfiles: 1
+  rag_corpus:
+    cmd: python -m src.rag.extractor corpus
+    deps:
+    - path: data/processed/pharma/interactions_between_classes.csv
+      hash: md5
+      md5: 91982324eb744e1ce2a132dcf2cb88ba
+      size: 552534
+    - path: data/processed/pharma/pill_ingredients.csv
+      hash: md5
+      md5: 6051d52004ad0d914547068491a20339
+      size: 19017
+    - path: data/external/rag_v1/interim
+      hash: md5
+      md5: 0419ea6313c8ca6eba822de3bd8c76be.dir
+      size: 1858114
+      nfiles: 4
+    - path: data/external/rag_v1/raw/pubmed
+      hash: md5
+      md5: c95d50e0b58af134900dc7d81420654a.dir
+      size: 22134557
+      nfiles: 164
+    - path: src/rag/chunking.py
+      hash: md5
+      md5: 9d85a1cdf051850c775a51e602037eb3
+      size: 11672
+    outs:
+    - path: data/processed/rag/corpus
+      hash: md5
+      md5: 67ab752e53fb16523e9e01787320cf55.dir
+      size: 1832839
+      nfiles: 2
+  spark_index:
+    cmd: python -m src.data.spark.submit index
+    deps:
+    - path: data/raw/c3pi/metadata
+      hash: md5
+      md5: 5a3a7449e9d40bf61f9f12a646054229.dir
+      size: 204885737
+      nfiles: 117
+    - path: src/data/spark/index_job.py
+      hash: md5
+      md5: d26051b4c085905a25ddeef4af2133fc
+      size: 13738
+    - path: src/data/spark/session.py
+      hash: md5
+      md5: 4574e9bf9fdf4045fbefc7fc04f4bce5
+      size: 2345
+    params:
+      params.yaml:
+        bigdata.index:
+          min_images: 20
+          exclude_cameras: []
+          seg_per_class: 8
+          challenge: all
+    outs:
+    - path: data/processed/c3pi/bigdata/index
+      hash: md5
+      md5: 9c8969b6704eb8b8cc17ddbdc045f337.dir
+      size: 29234602
+      nfiles: 282
+  spark_quality:
+    cmd: python -m src.data.spark.submit quality
+    deps:
+    - path: data/processed/c3pi/bigdata/index
+      hash: md5
+      md5: 9c8969b6704eb8b8cc17ddbdc045f337.dir
+      size: 29234602
+      nfiles: 282
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: src/data/cleaning.py
+      hash: md5
+      md5: e87e833ebb738f430d40520661001c72
+      size: 10366
+    params:
+      params.yaml:
+        bigdata.quality:
+          min_side: 200
+          min_brightness: 10
+          max_brightness: 245
+          hash_size: 16
+          near_duplicate_bits: 3
+    outs:
+    - path: data/processed/c3pi/bigdata/quality
+      hash: md5
+      md5: be6878d8e709617d9a2975ef44975dd8.dir
+      size: 5381805
+      nfiles: 146
+  spark_split:
+    cmd: python -m src.data.spark.submit split
+    deps:
+    - path: config/pill_classes_v1.csv
+      hash: md5
+      md5: f3ae1e6b96a9b8a6caacfc27e9091f36
+      size: 24518
+    - path: data/processed/c3pi/bigdata/index
+      hash: md5
+      md5: 9c8969b6704eb8b8cc17ddbdc045f337.dir
+      size: 29234602
+      nfiles: 282
+    - path: data/processed/c3pi/bigdata/quality
+      hash: md5
+      md5: be6878d8e709617d9a2975ef44975dd8.dir
+      size: 5381805
+      nfiles: 146
+    - path: src/data/split.py
+      hash: md5
+      md5: 77bb36ae4e63468512dc85ff4498db28
+      size: 9695
+    params:
+      params.yaml:
+        bigdata.index.min_images: 20
+        bigdata.seed: 0
+        bigdata.split:
+          val: 0.15
+          test: 0.15
+    outs:
+    - path: config/splits/c3pi_v2
+      hash: md5
+      md5: 58fbd12ab46e9ea98aee918a6e5f482a.dir
+      size: 497489
+      nfiles: 4
+    - path: data/processed/c3pi/bigdata/split
+      hash: md5
+      md5: 6d8fa00a9fc68ae49ef49e2a829d96b4.dir
+      size: 3711092
+      nfiles: 35
+  spark_augment:
+    cmd: python -m src.data.spark.submit augment
+    deps:
+    - path: data/processed/c3pi/bigdata/split
+      hash: md5
+      md5: 6d8fa00a9fc68ae49ef49e2a829d96b4.dir
+      size: 3711092
+      nfiles: 35
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: src/data/augmentation.py
+      hash: md5
+      md5: 18d27a0c5b107e87318efca59dee5d09
+      size: 9555
+    params:
+      params.yaml:
+        bigdata.augment:
+          target_per_class: 40
+          size: 512
+        bigdata.seed: 0
+    outs:
+    - path: data/processed/c3pi/bigdata/augmented
+      hash: md5
+      md5: 1bfc0bf30f5409f60c918020e02940b4.dir
+      size: 113173348
+      nfiles: 3369
+  spark_epillid:
+    cmd: python -m src.data.spark.submit epillid
+    deps:
+    - path: config/pill_classes_v1.csv
+      hash: md5
+      md5: f3ae1e6b96a9b8a6caacfc27e9091f36
+      size: 24518
+    - path: config/splits/c3pi_v2/classes.csv
+      hash: md5
+      md5: 4abd75ad9980dd48e453a013a6a90da6
+      size: 52899
+    - path: data/processed/c3pi/bigdata/index
+      hash: md5
+      md5: 9c8969b6704eb8b8cc17ddbdc045f337.dir
+      size: 29234602
+      nfiles: 282
+    - path: data/raw/epillid
+      hash: md5
+      md5: f35e41ce0561d37453915306db49a8f2.dir
+      size: 170046991
+      nfiles: 33005
+    - path: src/data/spark/epillid_job.py
+      hash: md5
+      md5: 2c26157b844c3ac01ce87d2a4e8df795
+      size: 4146
+    outs:
+    - path: data/processed/c3pi/bigdata/epillid
+      hash: md5
+      md5: 2ad9708ada526703d10fb50ac956361c.dir
+      size: 414222
+      nfiles: 9
+  spark_rag:
+    cmd: python -m src.data.spark.submit rag
+    deps:
+    - path: data/external/rag_v1/interim
+      hash: md5
+      md5: 0419ea6313c8ca6eba822de3bd8c76be.dir
+      size: 1858114
+      nfiles: 4
+    - path: data/external/rag_v1/raw/pubmed
+      hash: md5
+      md5: c95d50e0b58af134900dc7d81420654a.dir
+      size: 22134557
+      nfiles: 164
+    - path: data/external/rag_v2/interim
+      hash: md5
+      md5: be662520f59c9ae14a0982e86a448c81.dir
+      size: 3488468
+      nfiles: 4
+    - path: data/external/rag_v2/raw/pubmed
+      hash: md5
+      md5: cd56639a6d731c95a503167780365656.dir
+      size: 64776900
+      nfiles: 188
+    - path: data/processed/pharma
+      hash: md5
+      md5: a684fe60d324e212b38b3a7a71922375.dir
+      size: 20080598
+      nfiles: 3
+    - path: src/data/spark/rag_job.py
+      hash: md5
+      md5: d37cf234fa9cc80a3862922870abf042
+      size: 10880
+    - path: src/rag/chunking.py
+      hash: md5
+      md5: 3cd9b4d5dfc9926816d620f0862a557e
+      size: 16513
+    params:
+      params.yaml:
+        bigdata.rag:
+          workspaces:
+          - data/external/rag_v1
+          - data/external/rag_v2
+          ingredient_files:
+          - data/processed/pharma/pill_ingredients.csv
+          not_drugs:
+          - inert ingredients
+          min_chars: 80
+          near_duplicate: 0.2
+        bigdata.seed: 0
+    outs:
+    - path: data/processed/rag/corpus_v2
+      hash: md5
+      md5: 23845be55a2ad4a9623d1e58257bb384.dir
+      size: 10932905
+      nfiles: 51
+  dataset_stats:
+    cmd: python -m src.data.spark.log_stats
+    deps:
+    - path: config/splits/c3pi_v2
+      hash: md5
+      md5: 58fbd12ab46e9ea98aee918a6e5f482a.dir
+      size: 497489
+      nfiles: 4
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/processed/c3pi/bigdata/augmented
+      hash: md5
+      md5: 1bfc0bf30f5409f60c918020e02940b4.dir
+      size: 113173348
+      nfiles: 3369
+    - path: data/processed/c3pi/bigdata/epillid
+      hash: md5
+      md5: 2ad9708ada526703d10fb50ac956361c.dir
+      size: 414222
+      nfiles: 9
+    - path: data/processed/c3pi/bigdata/quality
+      hash: md5
+      md5: be6878d8e709617d9a2975ef44975dd8.dir
+      size: 5381805
+      nfiles: 146
+    - path: data/processed/c3pi/bigdata/split
+      hash: md5
+      md5: 6d8fa00a9fc68ae49ef49e2a829d96b4.dir
+      size: 3711092
+      nfiles: 35
+    - path: data/processed/rag/corpus_v2
+      hash: md5
+      md5: 23845be55a2ad4a9623d1e58257bb384.dir
+      size: 10932905
+      nfiles: 51
+    - path: src/data/spark/log_stats.py
+      hash: md5
+      md5: 2aea8c2f8472f06fd879ab75554ce02b
+      size: 10211
+    outs:
+    - path: data/processed/c3pi/bigdata/stats.json
+      hash: md5
+      md5: 289ffc0c92efcc5a346a2a608a608502
+      size: 1987
+  train_detector:
+    cmd: python -m src.models.train detect
+    deps:
+    - path: data/processed/c3pi/datasets/detect
+      hash: md5
+      md5: fe381b8a6c3cc779c6cb5734757131a0.dir
+      size: 248962417
+      nfiles: 6609
+    - path: src/models/train.py
+      hash: md5
+      md5: ad2102044821f684a55862d003c0342a
+      size: 10923
+    - path: src/utils/mlflow_utils.py
+      hash: md5
+      md5: 07cbe120fe9ae2e7212d86227d7394c5
+      size: 14431
+    params:
+      params.yaml:
+        train.dataset: c3pi-v1
+        train.detector:
+          weights: yolo11n.pt
+          epochs: 30
+          imgsz: 640
+          batch: 8
+          patience: 10
+          fraction: 1.0
+          workers: 6
+        train.seed: 0
+    outs:
+    - path: models/train/detector
+      hash: md5
+      md5: 8bf798c3eb7d014e02e6f07de8dc105b.dir
+      size: 5495759
+      nfiles: 3
+    - path: models/train/detector.json
+      hash: md5
+      md5: 6a8456820b0f3650258d0facc73d05f1
+      size: 343
+  train_classifier:
+    cmd: python -m src.models.train classify
+    deps:
+    - path: data/processed/c3pi/datasets/classify
+      hash: md5
+      md5: 7935dafd333a57c87236c557cfd22b92.dir
+      size: 55626595
+      nfiles: 4108
+    - path: src/models/train.py
+      hash: md5
+      md5: ad2102044821f684a55862d003c0342a
+      size: 10923
+    - path: src/utils/mlflow_utils.py
+      hash: md5
+      md5: 07cbe120fe9ae2e7212d86227d7394c5
+      size: 14431
+    params:
+      params.yaml:
+        train.classifier:
+          weights: yolo11s-cls.pt
+          epochs: 40
+          imgsz: 224
+          batch: 64
+          patience: 10
+          fraction: 1.0
+          workers: 6
+        train.dataset: c3pi-v1
+        train.seed: 0
+    outs:
+    - path: models/train/classifier
+      hash: md5
+      md5: ca66f617e25a7bf27b418b76244af876.dir
+      size: 11414089
+      nfiles: 3
+    - path: models/train/classifier.json
+      hash: md5
+      md5: 35f60b6183da31488a6ba16b6bbde997
+      size: 321
+  export_onnx:
+    cmd: python -m src.models.export_onnx
+    deps:
+    - path: data/processed/c3pi/datasets/classify/test
+      hash: md5
+      md5: 066e05590d9cde63288f691f5a619145.dir
+      size: 8118193
+      nfiles: 588
+    - path: data/processed/c3pi/datasets/detect/images/test
+      hash: md5
+      md5: 85dce54aa7c2a9a0aa155c06345703f6.dir
+      size: 36998375
+      nfiles: 483
+    - path: models/train/classifier
+      hash: md5
+      md5: ca66f617e25a7bf27b418b76244af876.dir
+      size: 11414089
+      nfiles: 3
+    - path: models/train/classifier.json
+      hash: md5
+      md5: 35f60b6183da31488a6ba16b6bbde997
+      size: 321
+    - path: models/train/detector
+      hash: md5
+      md5: 8bf798c3eb7d014e02e6f07de8dc105b.dir
+      size: 5495759
+      nfiles: 3
+    - path: models/train/detector.json
+      hash: md5
+      md5: 6a8456820b0f3650258d0facc73d05f1
+      size: 343
+    - path: src/models/export_onnx.py
+      hash: md5
+      md5: fc03a1be6b21443ebd595c3ed983e75c
+      size: 7364
+    - path: src/utils/mlflow_utils.py
+      hash: md5
+      md5: 0828eff5f73a996096aadea650e1a30e
+      size: 6889
+    params:
+      params.yaml:
+        export:
+          simplify: true
+          parity_images: 50
+        registry:
+          detector:
+            name: tujya-pill-detector
+            metric: test_mAP50_95
+            min_gain: 0.005
+          classifier:
+            name: tujya-pill-classifier
+            metric: test_top1
+            min_gain: 0.005
+    outs:
+    - path: models/export.json
+      hash: md5
+      md5: 650cc81a8fa73b32ae644a1871afa9d2
+      size: 787
+    - path: models/onnx
+      hash: md5
+      md5: d9d83620d1883e55b860f641340cdffe.dir
+      size: 33217088
+      nfiles: 2
+  evaluate:
+    cmd: python -m src.models.evaluate
+    deps:
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: models/onnx
+      hash: md5
+      md5: d9d83620d1883e55b860f641340cdffe.dir
+      size: 33217088
+      nfiles: 2
+    - path: src/data/autolabel.py
+      hash: md5
+      md5: c8e4b46309e357ec34a195577c4ab0c9
+      size: 10286
+    - path: src/models/evaluate.py
+      hash: md5
+      md5: 667606735f062ff72ee9ac73a50073b0
+      size: 4051
+    params:
+      params.yaml:
+        evaluate:
+          conf: 0.25
+        train.dataset: c3pi-v1
+        train.seed: 0
+    outs:
+    - path: models/evaluate.json
+      hash: md5
+      md5: b0bf79bc98614534b3e6d04417d80143
+      size: 174
+  prepare_detect_v2:
+    cmd: python -m src.data.prepare detect-v2
+    deps:
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/processed/c3pi/bigdata/split
+      hash: md5
+      md5: 6d8fa00a9fc68ae49ef49e2a829d96b4.dir
+      size: 3711092
+      nfiles: 35
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: src/data/autolabel.py
+      hash: md5
+      md5: c8e4b46309e357ec34a195577c4ab0c9
+      size: 10286
+    - path: src/data/prepare/detect_v2.py
+      hash: md5
+      md5: eb40cab2478a76ee23baf3142c9e3842
+      size: 6617
+    outs:
+    - path: data/processed/c3pi/datasets_v2/detect
+      hash: md5
+      md5: 54e01c08c54fac7c6ea92c0f95b21028.dir
+      size: 756022335
+      nfiles: 20756
+  prepare_classify_v2:
+    cmd: python -m src.data.prepare classify-v2
+    deps:
+    - path: config/pill_classes_v1.csv
+      hash: md5
+      md5: f3ae1e6b96a9b8a6caacfc27e9091f36
+      size: 24518
+    - path: config/splits/c3pi_v2/classes.csv
+      hash: md5
+      md5: 4abd75ad9980dd48e453a013a6a90da6
+      size: 52899
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/processed/c3pi/bigdata/augmented
+      hash: md5
+      md5: 1bfc0bf30f5409f60c918020e02940b4.dir
+      size: 113173348
+      nfiles: 3369
+    - path: data/processed/c3pi/bigdata/split
+      hash: md5
+      md5: 6d8fa00a9fc68ae49ef49e2a829d96b4.dir
+      size: 3711092
+      nfiles: 35
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: src/data/autolabel.py
+      hash: md5
+      md5: c8e4b46309e357ec34a195577c4ab0c9
+      size: 10286
+    - path: src/data/prepare/classify_v2.py
+      hash: md5
+      md5: 5b64c3bdb9f3b5e1d5176d1190916f0c
+      size: 11708
+    - path: src/data/prepare/detect_v2.py
+      hash: md5
+      md5: eb40cab2478a76ee23baf3142c9e3842
+      size: 6617
+    outs:
+    - path: data/processed/c3pi/datasets_v2/classify
+      hash: md5
+      md5: e14eb016f21452999a7abb4aa4fe88d5.dir
+      size: 278653491
+      nfiles: 18602
+  gradcam_gallery:
+    cmd: python -m src.models.gradcam_gallery
+    deps:
+    - path: backend/app/gallery.py
+      hash: md5
+      md5: ff1f5c027f789f7d8367a7eb80d7b382
+      size: 2416
+    - path: backend/app/inference.py
+      hash: md5
+      md5: f6848d2a9bb5a90ee8c4307f4fb0459f
+      size: 11196
+    - path: config/demo_gallery.csv
+      hash: md5
+      md5: e243fe024a2e2234bf98fc617776eb92
+      size: 591
+    - path: config/splits/c3pi_v2/test.csv
+      hash: md5
+      md5: 477239433fae5b5cac12e0d984ff0ac4
+      size: 235012
+    - path: config/splits/selected_images.csv
+      hash: md5
+      md5: de21c22fc4a8b12ef6e410cea10f1f8b
+      size: 543427
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: models/classifier.onnx
+      hash: md5
+      md5: b318e07d0ea3fb58e6728f0119aa263f
+      size: 82536121
+    - path: models/detector.onnx
+      hash: md5
+      md5: ac3042742eee78d6cac3a772dc0c0fee
+      size: 37928538
+    - path: models/models.json
+      hash: md5
+      md5: 96acd9c0234874e856c871c709668823
+      size: 3084
+    - path: models/train/classifier
+      hash: md5
+      md5: ca66f617e25a7bf27b418b76244af876.dir
+      size: 11414089
+      nfiles: 3
+    - path: models/train/classifier.json
+      hash: md5
+      md5: 35f60b6183da31488a6ba16b6bbde997
+      size: 321
+    - path: src/models/gradcam_gallery.py
+      hash: md5
+      md5: 4307cbc88cc66b05f180dd9ea66fc1ac
+      size: 10392
+    - path: src/utils/gradcam.py
+      hash: md5
+      md5: 8f72c9f230816001c81c5ad58d9b2c2f
+      size: 4018
+    outs:
+    - path: data/processed/c3pi/gradcam
+      hash: md5
+      md5: c63710470dd35a6830924455e0c3ed58.dir
+      size: 647556
+      nfiles: 9
+  prepare_boxes:
+    cmd: python -m src.data.medicine_boxes prepare
+    deps:
+    - path: backend/app/boxes.py
+      hash: md5
+      md5: 8c5c329bcca4179ac2b62053b29900dc
+      size: 21346
+    - path: config/brand_aliases.csv
+      hash: md5
+      md5: 75cbf74c2651943ace56395f7e308137
+      size: 8769
+    - path: config/inn_aliases.csv
+      hash: md5
+      md5: 9192d68b9edce015b39e231cd7a3b484
+      size: 1765
+    - path: data/processed/pharma/interactions_with_any_drug.csv
+      hash: md5
+      md5: c082662967d203764f15e2f874a997a2
+      size: 18004918
+    - path: data/raw/medicine_boxes/italian_otc
+      hash: md5
+      md5: 301a3c0e388281c5f94881949bc0bd4a.dir
+      size: 49105187
+      nfiles: 720
+    - path: src/data/medicine_boxes.py
+      hash: md5
+      md5: c1c535019ff0c01503e0f0600c752a44
+      size: 9409
+    outs:
+    - path: data/processed/medicine_boxes
+      hash: md5
+      md5: f62b67417215afdc32d58fa76971e6e4.dir
+      size: 219252
+      nfiles: 2
+  drift_reference:
+    cmd: python -m src.data.drift_reference
+    deps:
+    - path: backend/app/drift.py
+      hash: md5
+      md5: 4775f7b5e5cc1b56f458610f76da11da
+      size: 9493
+    - path: backend/app/inference.py
+      hash: md5
+      md5: f6848d2a9bb5a90ee8c4307f4fb0459f
+      size: 11196
+    - path: data/processed/c3pi/datasets_v2/detect/index.csv
+      hash: md5
+      md5: 54be74bd56cc53c3a78059a86efde107
+      size: 1509284
+    - path: data/raw/c3pi/images
+      hash: md5
+      md5: 62051ba2f27a8520e490f4de3467231b.dir
+      size: 39542126444
+      nfiles: 20330
+    - path: models/classifier.onnx
+      hash: md5
+      md5: b318e07d0ea3fb58e6728f0119aa263f
+      size: 82536121
+    - path: models/detector.onnx
+      hash: md5
+      md5: ac3042742eee78d6cac3a772dc0c0fee
+      size: 37928538
+    - path: models/models.json
+      hash: md5
+      md5: 96acd9c0234874e856c871c709668823
+      size: 3084
+    - path: src/data/drift_reference.py
+      hash: md5
+      md5: 6bd06dc8a297328c870c941d00c405ce
+      size: 6880
+    params:
+      params.yaml:
+        drift:
+          seed: 0
+          reference_split: val
+          reference_images: 600
+          window: 200
+          min_samples: 30
+          ks_alpha: 0.01
+          psi_warning: 0.1
+          psi_drift: 0.25
+          bins: 10
+    outs:
+    - path: data/processed/c3pi/drift/reference.json
+      hash: md5
+      md5: f5a76c59a38d59485df18b68c500184d
+      size: 99542
+    - path: data/processed/c3pi/drift/summary.json
+      hash: md5
+      md5: e2ce108e81baf019b4a76246253403f6
+      size: 1293

@@ -1,0 +1,265 @@
+# DVC pipeline: data/raw (downloaded sources, tracked with `dvc add`) -> data/processed.
+# Network inputs (C3PI images, RAG sources) are fetched by their commands, then `dvc add`ed.
+# Spark stages run `python -m src.data.spark.submit <job>` (any venv); the vision stages need
+# the training venv (.venv-train) and the MLflow server. The training stages are frozen: their
+# output is the recorded baseline, so `dvc repro` never starts a long training by accident.
+stages:
+  prepare:
+    cmd: python -m src.data.prepare v1
+    deps:
+      - data/raw/c3pi/images
+      - config/splits/selected_images.csv
+      - src/data/autolabel.py
+      - src/data/prepare/v1.py
+    outs:
+      - data/processed/c3pi/labels
+      - data/processed/c3pi/datasets
+  # Frozen: the corpus of the 150 v1 classes, kept for the benchmarks; the 380-class corpus
+  # is built by the Spark stage spark_rag.
+  rag_corpus:
+    cmd: python -m src.rag.extractor corpus
+    frozen: true
+    deps:
+      - data/external/rag_v1/interim
+      - data/external/rag_v1/raw/pubmed
+      - data/processed/pharma/interactions_between_classes.csv
+      - data/processed/pharma/pill_ingredients.csv
+      - src/rag/chunking.py
+    outs:
+      - data/processed/rag/corpus
+  spark_index:
+    cmd: python -m src.data.spark.submit index
+    deps:
+      - data/raw/c3pi/metadata
+      - src/data/spark/index_job.py
+      - src/data/spark/session.py
+    params:
+      - bigdata.index
+    outs:
+      - data/processed/c3pi/bigdata/index
+  spark_quality:
+    cmd: python -m src.data.spark.submit quality
+    deps:
+      - data/processed/c3pi/bigdata/index
+      - data/raw/c3pi/images
+      - src/data/cleaning.py
+    params:
+      - bigdata.quality
+    outs:
+      - data/processed/c3pi/bigdata/quality
+  spark_split:
+    cmd: python -m src.data.spark.submit split
+    deps:
+      - data/processed/c3pi/bigdata/index
+      - data/processed/c3pi/bigdata/quality
+      - config/pill_classes_v1.csv
+      - src/data/split.py
+    params:
+      - bigdata.seed
+      - bigdata.split
+      - bigdata.index.min_images
+    outs:
+      - data/processed/c3pi/bigdata/split
+      # Class list and held-out images of v2, small enough for git (train = the rest).
+      - config/splits/c3pi_v2:
+          cache: false
+  spark_augment:
+    cmd: python -m src.data.spark.submit augment
+    deps:
+      - data/processed/c3pi/bigdata/split
+      - data/raw/c3pi/images
+      - src/data/augmentation.py
+    params:
+      - bigdata.seed
+      - bigdata.augment
+    outs:
+      - data/processed/c3pi/bigdata/augmented
+  spark_epillid:
+    cmd: python -m src.data.spark.submit epillid
+    deps:
+      - data/raw/epillid
+      - data/processed/c3pi/bigdata/index
+      - config/splits/c3pi_v2/classes.csv
+      - config/pill_classes_v1.csv
+      - src/data/spark/epillid_job.py
+    outs:
+      - data/processed/c3pi/bigdata/epillid
+  spark_rag:
+    cmd: python -m src.data.spark.submit rag
+    deps:
+      # The workspaces of params.yaml bigdata.rag.
+      - data/external/rag_v1/interim
+      - data/external/rag_v1/raw/pubmed
+      - data/external/rag_v2/interim
+      - data/external/rag_v2/raw/pubmed
+      - data/processed/pharma
+      - src/rag/chunking.py
+      - src/data/spark/rag_job.py
+    params:
+      - bigdata.seed
+      - bigdata.rag
+    outs:
+      - data/processed/rag/corpus_v2
+  dataset_stats:
+    cmd: python -m src.data.spark.log_stats
+    deps:
+      - config/splits/c3pi_v2
+      - config/splits/selected_images.csv
+      - data/processed/c3pi/bigdata/split
+      - data/processed/c3pi/bigdata/augmented
+      - data/processed/c3pi/bigdata/quality
+      - data/processed/c3pi/bigdata/epillid
+      - data/processed/rag/corpus_v2
+      - src/data/spark/log_stats.py
+    metrics:
+      - data/processed/c3pi/bigdata/stats.json
+  # Detection dataset of C3PI v2 (consumer
+  # photos of the v2 split, labelled by src/data/autolabel.py like v1) and its comparison
+  # split test_holdout.txt (v2 test sessions the baseline never saw). Packaged for Kaggle by
+  # `python -m src.models.detection.package_kaggle`.
+  prepare_detect_v2:
+    cmd: python -m src.data.prepare detect-v2
+    deps:
+      - data/raw/c3pi/images
+      - data/processed/c3pi/bigdata/split
+      - config/splits/selected_images.csv
+      - src/data/autolabel.py
+      - src/data/prepare/detect_v2.py
+    outs:
+      - data/processed/c3pi/datasets_v2/detect
+  # Classification dataset of C3PI v2
+  # (square pill crops of every image of the v2 split and of the offline augmentation, the
+  # crop the API feeds the classifier) and its comparison split test_holdout.txt (v2 test
+  # sessions the v1 champion never saw). Packaged for Kaggle by
+  # `python -m src.models.classification.package_kaggle`.
+  prepare_classify_v2:
+    cmd: python -m src.data.prepare classify-v2
+    deps:
+      - data/raw/c3pi/images
+      - data/processed/c3pi/bigdata/split
+      - data/processed/c3pi/bigdata/augmented
+      - config/splits/selected_images.csv
+      - config/splits/c3pi_v2/classes.csv
+      - config/pill_classes_v1.csv
+      - src/data/autolabel.py
+      - src/data/prepare/detect_v2.py
+      - src/data/prepare/classify_v2.py
+    outs:
+      - data/processed/c3pi/datasets_v2/classify
+  # Ground truth of the medicine box photos
+  # (Italian-OTC-medicines, Hugging Face, Apache-2.0), brand and active ingredients taken from
+  # the metadata, scored against the OCR engines by `python -m src.models.ocr.evaluate`.
+  prepare_boxes:
+    cmd: python -m src.data.medicine_boxes prepare
+    deps:
+      - data/raw/medicine_boxes/italian_otc
+      - data/processed/pharma/interactions_with_any_drug.csv
+      - config/inn_aliases.csv
+      - config/brand_aliases.csv
+      - backend/app/boxes.py
+      - src/data/medicine_boxes.py
+    outs:
+      - data/processed/medicine_boxes
+  train_detector:
+    cmd: python -m src.models.train detect
+    frozen: true
+    deps:
+      - data/processed/c3pi/datasets/detect
+      - src/models/train.py
+      - src/utils/mlflow_utils.py
+    params:
+      - train.seed
+      - train.dataset
+      - train.detector
+    outs:
+      - models/train/detector
+    metrics:
+      - models/train/detector.json:
+          cache: false
+  train_classifier:
+    cmd: python -m src.models.train classify
+    frozen: true
+    deps:
+      - data/processed/c3pi/datasets/classify
+      - src/models/train.py
+      - src/utils/mlflow_utils.py
+    params:
+      - train.seed
+      - train.dataset
+      - train.classifier
+    outs:
+      - models/train/classifier
+    metrics:
+      - models/train/classifier.json:
+          cache: false
+  export_onnx:
+    cmd: python -m src.models.export_onnx
+    deps:
+      - models/train/detector
+      - models/train/detector.json
+      - models/train/classifier
+      - models/train/classifier.json
+      # Test images on which ONNX Runtime is compared with PyTorch.
+      - data/processed/c3pi/datasets/detect/images/test
+      - data/processed/c3pi/datasets/classify/test
+      - src/models/export_onnx.py
+      - src/utils/mlflow_utils.py
+    params:
+      - export
+      - registry
+    outs:
+      - models/onnx
+    metrics:
+      - models/export.json:
+          cache: false
+  evaluate:
+    cmd: python -m src.models.evaluate
+    deps:
+      - models/onnx
+      - config/splits/selected_images.csv
+      - data/raw/c3pi/images
+      - src/data/autolabel.py
+      - src/models/evaluate.py
+    params:
+      - evaluate
+      - train.seed
+      - train.dataset
+    metrics:
+      - models/evaluate.json:
+          cache: false
+  gradcam_gallery:
+    cmd: python -m src.models.gradcam_gallery
+    deps:
+      - config/demo_gallery.csv
+      - config/splits/selected_images.csv
+      - config/splits/c3pi_v2/test.csv
+      - data/raw/c3pi/images
+      - models/train/classifier
+      - models/train/classifier.json
+      - models/models.json
+      - models/detector.onnx
+      - models/classifier.onnx
+      - backend/app/gallery.py
+      - backend/app/inference.py
+      - src/models/gradcam_gallery.py
+      - src/utils/gradcam.py
+    outs:
+      - data/processed/c3pi/gradcam
+  drift_reference:
+    cmd: python -m src.data.drift_reference
+    deps:
+      - data/processed/c3pi/datasets_v2/detect/index.csv
+      - data/raw/c3pi/images
+      - models/detector.onnx
+      - models/classifier.onnx
+      - models/models.json
+      - backend/app/drift.py
+      - backend/app/inference.py
+      - src/data/drift_reference.py
+    params:
+      - drift
+    outs:
+      - data/processed/c3pi/drift/reference.json
+    metrics:
+      - data/processed/c3pi/drift/summary.json:
+          cache: false

@@ -1,0 +1,143 @@
+# Docker build, as the module guide asks: build the multi-stage images of the backend
+# (backend/Dockerfile: `build` installs the dependencies, `runtime` keeps the venv and the
+# code) and of the frontend (frontend/Dockerfile: `build` runs Vite, nginx serves the result),
+# then smoke-test each one: the container starts, becomes healthy and answers.
+# Nothing is published: the images stay in the runner's local Docker and disappear with it.
+# The app runs only on the owner's PC: there is no deployment step.
+# The images contain code only (no data, no model, no secret).
+name: docker-build
+on:
+  push:
+    branches: ["**"]   # every branch (a pushed tag does not run it again)
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read only: this workflow cannot write packages, so it cannot publish an image.
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    name: docker-compose.yml is valid
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # Every variable has a default in the file, so no .env is needed.
+      - run: docker compose config --quiet
+
+  images:
+    name: ${{ matrix.image }} image (multi-stage build + smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # No build record artifact attached to the run either: nothing leaves the runner.
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+    strategy:
+      fail-fast: false
+      # The backend imports the module packages: its build context is the repository root
+      # (allow-list backend/Dockerfile.dockerignore); the frontend builds from its folder.
+      matrix:
+        include:
+          - image: backend
+            context: .
+            file: backend/Dockerfile
+          - image: frontend
+            context: frontend
+            file: frontend/Dockerfile
+          # Spark for the Big Data jobs (compose profile `spark`, src/data/spark).
+          - image: spark
+            context: infra/spark
+            file: infra/spark/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (local image only, never pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          load: true
+          push: false
+          tags: tujya-${{ matrix.image }}:ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+      # Ports are published on the runner's 127.0.0.1 only.
+      - name: Smoke test of the backend image
+        if: matrix.image == 'backend'
+        run: |
+          docker run -d --name app -p 127.0.0.1:8000:8000 \
+            -e TUJYA_DATABASE_URL=sqlite:////tmp/accounts.db tujya-backend:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/api/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/api/health
+          curl -fsS -o /dev/null http://127.0.0.1:8000/docs
+          curl -fsS http://127.0.0.1:8000/openapi.json | grep -q '"/api/scan"'
+          curl -fsS http://127.0.0.1:8000/openapi.json | grep -q '"/api/chat"'
+          # Guide endpoints: the CI image has no models, so /health is degraded and /predict 503.
+          curl -fsS http://127.0.0.1:8000/health | grep -q '"status":"degraded"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/model/metadata)" = 503
+          printf '\x89PNG' > /tmp/x.png
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F 'image=@/tmp/x.png;type=image/png' \
+            http://127.0.0.1:8000/predict)" = 503
+
+      - name: Smoke test of the frontend image
+        if: matrix.image == 'frontend'
+        run: |
+          docker run -d --name app --add-host backend:127.0.0.1 -p 127.0.0.1:8080:80 tujya-frontend:ci
+          for i in $(seq 1 15); do
+            curl -fsS -o /dev/null http://127.0.0.1:8080/ && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="root">'
+          curl -fsS -o /dev/null http://127.0.0.1:8080/scan
+
+      # A Spark master answers on its UI, and a PySpark job runs in local mode in the image.
+      - name: Smoke test of the Spark image
+        if: matrix.image == 'spark'
+        run: |
+          docker run -d --name app -p 127.0.0.1:8090:8080 tujya-spark:ci             /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host 0.0.0.0
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8090/json/ && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8090/json/ | grep -q '"status" : "ALIVE"'
+          docker run --rm tujya-spark:ci python3 -c "
+          from pyspark.sql import SparkSession
+          spark = SparkSession.builder.master('local[1]').getOrCreate()
+          assert spark.range(10).count() == 10
+          import PIL, pandas, pyarrow, yaml
+          print('pyspark', spark.version)
+          "
+
+      # The image's own HEALTHCHECK (Dockerfile) must report the container healthy.
+      - name: Container reports healthy
+        run: |
+          for i in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' app)"
+            echo "health: $status"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          exit 1
+
+      - name: Container logs
+        if: always()
+        run: docker logs app || true
+
+      - name: Summary
+        run: |
+          {
+            echo "### tujya-${{ matrix.image }}"
+            echo "Built (multi-stage) and smoke-tested at $(git rev-parse --short HEAD). **Not pushed** (strictly local app, docs/architecture.md#ci)."
+            docker image ls tujya-${{ matrix.image }}:ci --format 'Size: {{.Size}}'
+          } >> "$GITHUB_STEP_SUMMARY"

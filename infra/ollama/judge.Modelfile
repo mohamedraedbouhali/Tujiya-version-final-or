@@ -1,0 +1,13 @@
+# The local judge of the generation benchmark (src/evaluation/ragas_evaluation.py):
+# phi4-mini with every layer on the GPU. Ollama's automatic placement keeps ~1 GB of the 4 GB
+# free and leaves 6 of its 33 layers on the CPU, which makes the judge 2 to 15 times slower.
+#   docker compose cp infra/ollama/judge.Modelfile ollama:/tmp/judge.Modelfile
+#   docker compose exec ollama ollama create phi4-mini-judge -f /tmp/judge.Modelfile
+FROM phi4-mini
+PARAMETER num_gpu 99
+PARAMETER num_ctx 4096
+PARAMETER temperature 0
+# The MLflow judges (OpenAI-compatible API) send no token limit: without one, phi4-mini
+# sometimes repeats itself until Ollama's 5-minute timeout. RAGAS and the citation judge set
+# their own, smaller limit.
+PARAMETER num_predict 1024

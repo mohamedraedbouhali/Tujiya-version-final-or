@@ -1,0 +1,105 @@
+# Install once with:  pre-commit install --hook-type pre-commit --hook-type commit-msg
+# Check the whole repository:  pre-commit run --all-files
+# Conventions (branches, commit messages, tags): README.md#contributing.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+        # Docker Compose's own `!reset` tag is not plain YAML.
+        exclude: ^infra/ollama/cpu\.yml$
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ["--maxkb=500"]   # data never belongs in the repository
+
+  # Kaggle notebooks are committed without their outputs (results belong in MLflow); the
+  # summary notebooks (notebooks/module*/0*.ipynb) and executed Kaggle runs keep theirs.
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.1
+    hooks:
+      - id: nbstripout
+        exclude: ^notebooks/module[12]/([0-9]{2}_[^/]*\.ipynb|kaggle_runs/)
+
+  # Custom hooks of this repository (tools/hooks, tests in tools/tests).
+  - repo: local
+    hooks:
+      - id: check-secrets
+        name: no hard-coded secret (API key sk-..., AWS key AKIA..., password)
+        entry: python tools/hooks/check_secrets.py
+        language: system
+        types_or: [python, yaml, toml, shell]
+        # Test fixtures hold fake credentials on purpose (same exception as ruff's S105/S106).
+        exclude: (^|/)tests/
+
+      - id: commit-msg
+        name: commit message follows Conventional Commits, type(scope) description
+        entry: python tools/hooks/check_commit_msg.py
+        language: system
+        stages: [commit-msg]
+
+      - id: eslint
+        name: eslint (frontend/)
+        entry: npm --prefix frontend run lint --silent
+        language: system
+        files: ^frontend/(src/.*\.tsx?|scripts/.*\.mjs|vite\.config\.ts|eslint/eslint\.config\.js)$
+        pass_filenames: false
+
+  - repo: local
+    hooks:
+      # Tools run from the active environment, so their versions match pyproject.toml.
+      # Ruff picks the closest configuration of each file (ruff.toml at the root and the
+      # package-level files that extend it).
+      - id: ruff
+        name: ruff (lint)
+        entry: python -m ruff check --fix
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff (format)
+        entry: python -m ruff format
+        language: system
+        types: [python]
+
+      # The module guide's linters, run as checks only: ruff fixes and formats, flake8 and
+      # black confirm (same line length; ruff format and black agree on the layout).
+      - id: flake8
+        name: flake8 (.flake8)
+        entry: python -m flake8
+        language: system
+        types: [python]
+
+      - id: black
+        name: black --check ([tool.black] in pyproject.toml)
+        entry: python -m black --check --quiet
+        language: system
+        types: [python]
+
+      - id: mypy
+        name: mypy (data pipeline, the module 2 corpus that runs on it, the Prefect flows)
+        entry: python -m mypy --config-file pyproject.toml src/data/sources src/rag/extractor.py src/rag/metadata.py src/rag/chunking.py tests/support/sources_fixtures.py src/orchestration
+        language: system
+        types: [python]
+        files: ^(src/data/sources/|src/rag/corpus\.py$|src/rag/chunking\.py$|tests/support/sources_fixtures\.py$|src/orchestration/)
+        pass_filenames: false
+
+      - id: no-secrets-or-data
+        name: no .env or collected data in commits
+        entry: Refusing to commit secrets or collected data
+        language: fail
+        files: '^(\.env(\..*)?|data/.*|exports/.*|annotation/.*)$'
+        # The template, and the DVC pointer files that version the data (the data stays out).
+        exclude: '^(\.env\.example|data/.*\.dvc)$'
+
+      - id: unit-tests
+        name: data pipeline unit tests (mocked HTTP)
+        entry: python -m pytest tests/data/sources/unit -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

@@ -1,0 +1,79 @@
+# Production environment, laid over the base file (docs/delivery.md#environments).
+#
+#   TUJYA_VERSION=v6.3.0-monitoring TUJYA_ADMIN_PASSWORD=... GRAFANA_ADMIN_PASSWORD=... \
+#     docker compose -f docker-compose.yml -f infra/compose/docker-compose.prod.yml up -d
+#
+# Rollback of the application: the same command with the previous TUJYA_VERSION
+# (docs/delivery.md#rollback).
+#
+# Same as staging, plus what a real deployment needs:
+# - the app images from the registry by their version tag only (a version promoted from
+#   staging), never built here, never `latest`;
+# - JSON logs, INFO; restart: always; no debug tool (Adminer only with `--profile debug`);
+# - no demo account, and the administrator and Grafana passwords must be given (no default);
+# - Grafana without anonymous access; Prometheus keeps 30 days.
+# On this machine it would reuse the volumes of COMPOSE_PROJECT_NAME; a production host has
+# its own. Validated here with `docker compose ... config` only (docs/delivery.md).
+
+# `build: !reset null` is written on each service, not in this anchor: a tag that comes
+# through a `<<:` merge is not applied by every Compose version.
+x-registry-backend: &registry-backend
+  image: ${TUJYA_REGISTRY:-localhost:5001}/tujya-backend:${TUJYA_VERSION:?set TUJYA_VERSION to the image tag to run (docs/delivery.md)}
+  pull_policy: missing
+
+x-prod-env: &prod-env
+  TUJYA_LOG_FORMAT: json
+  TUJYA_LOG_LEVEL: INFO
+  TUJYA_SEED_DEMO_USER: "false"
+  TUJYA_ADMIN_PASSWORD: ${TUJYA_ADMIN_PASSWORD:?set the administrator password (docs/delivery.md)}
+
+services:
+  pharma-init:
+    <<: *registry-backend
+    build: !reset null
+    environment: *prod-env
+
+  rag-init:
+    <<: *registry-backend
+    build: !reset null
+    environment: *prod-env
+
+  backend:
+    <<: *registry-backend
+    build: !reset null
+    environment: *prod-env
+    restart: always
+
+  frontend:
+    image: ${TUJYA_REGISTRY:-localhost:5001}/tujya-frontend:${TUJYA_VERSION:?set TUJYA_VERSION to the image tag to run (docs/delivery.md)}
+    build: !reset null
+    pull_policy: missing
+    restart: always
+
+  adminer:
+    profiles: ["debug"]
+
+  grafana:
+    restart: always
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set the Grafana admin password (docs/delivery.md)}
+
+  postgres:
+    restart: always
+  mlflow:
+    restart: always
+  qdrant:
+    restart: always
+  ollama:
+    restart: always
+  prefect:
+    restart: always
+  registry:
+    restart: always
+  prometheus:
+    restart: always
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d

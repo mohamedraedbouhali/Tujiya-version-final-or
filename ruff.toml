@@ -1,0 +1,29 @@
+# Lint and format rules shared by every Python package of the repository (src/, backend/,
+# tests/, tools/ and the data pipeline). Ruff uses the closest configuration file:
+# a package with its own file extends this one and only changes its import roots (`src`)
+# and its test exceptions.
+line-length = 100
+target-version = "py311"
+# Import roots: the repository root (package `src`, the root test suite `tests`) and
+# backend/ (package `app`).
+src = [".", "backend"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "ASYNC", "PTH", "C4"]
+ignore = [
+    "S101",   # assert is fine in tests and for internal invariants
+    "S311",   # random is used for jitter and sampling, not for security
+    "S324",   # md5 is only used to verify publisher-supplied checksums
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106", "S108"]
+# The data pipeline tests read small files synchronously inside async tests.
+"tests/data/sources/**" = ["S105", "S106", "S108", "ASYNC240"]
+# One-off generator of the benchmark spec: its long lines are question and reference texts.
+"src/evaluation/generate_questions.py" = ["E501"]
+# Kaggle notebooks run fixed commands: git clone of the project, pip install of
+# its pinned packages (notebooks/module1/kaggle/requirements.txt).
+"notebooks/module1/kaggle/*.ipynb" = ["S603", "S607"]
+# Summary notebooks set the environment and sys.path before importing mlflow and src.
+"notebooks/module[12]/[0-9][0-9]_*.ipynb" = ["E402"]

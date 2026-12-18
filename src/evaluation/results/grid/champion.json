@@ -1,0 +1,68 @@
+{
+ "agent_settings": {
+  "embedding_model": "bge-m3",
+  "rag_query_rewrite": true,
+  "rag_rerank": false,
+  "rag_search_mode": "hybrid"
+ },
+ "best_whatever_the_time": {
+  "config": "bge-m3-hybrid-rewrite-corpus-v2",
+  "mrr": 0.844,
+  "ms_per_question": 394.2
+ },
+ "challenger": {
+  "chunk_max_chars": 1500,
+  "chunk_overlap_sentences": 1,
+  "config": "bge-m3-dense-corpus-v2",
+  "corpus": "v2",
+  "embedding_backend": "ollama",
+  "embedding_model": "bge-m3",
+  "fetch_k": 0,
+  "filter": "names",
+  "group": "corpus-v2",
+  "hybrid_candidates": 50,
+  "mode": "dense",
+  "mrr": 0.8314,
+  "ms_per_question": 87.7,
+  "query_rewrite": false,
+  "recall_at_5": 0.8941,
+  "rerank": false,
+  "rerank_model": "",
+  "rrf_k": 60,
+  "top_k": 10,
+  "version": "4"
+ },
+ "champion": {
+  "chunk_max_chars": 1500,
+  "chunk_overlap_sentences": 1,
+  "config": "bge-m3-hybrid-rewrite-corpus-v2",
+  "corpus": "v2",
+  "embedding_backend": "ollama",
+  "embedding_model": "bge-m3",
+  "fetch_k": 0,
+  "filter": "names",
+  "group": "corpus-v2",
+  "hybrid_candidates": 50,
+  "mode": "hybrid",
+  "mrr": 0.844,
+  "ms_per_question": 394.2,
+  "query_rewrite": true,
+  "recall_at_5": 0.9059,
+  "rerank": false,
+  "rerank_model": "",
+  "rrf_k": 60,
+  "top_k": 10,
+  "version": "3"
+ },
+ "registered_model": "tujya-rag-retrieval",
+ "selection": {
+  "corpus": "v2",
+  "latency_budget_ms": 2000,
+  "latency_pause_s": 10,
+  "latency_questions": 12,
+  "latency_rounds": 3,
+  "metric": "mrr",
+  "rebuild_needs_significance": true,
+  "servable_only": true
+ }
+}

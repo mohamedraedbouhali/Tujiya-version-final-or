@@ -1,0 +1,15 @@
+# Dashboards provisioned from the JSON files of infra/grafana/dashboards (mounted read-only at
+# /etc/grafana/dashboards). An edit made in the UI cannot be saved over them: change the JSON
+# file in the repository instead (docs/monitoring.md).
+apiVersion: 1
+
+providers:
+  - name: tujya
+    folder: Tujya
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

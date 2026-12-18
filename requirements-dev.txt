@@ -1,0 +1,44 @@
+# Development environment of the whole project (API, src/, tests, lint), from the repository
+# root:  uv venv .venv -p 3.12 && uv pip install -p .venv -r requirements-dev.txt
+-r backend/requirements.txt
+# The repository root and backend/ on sys.path, and the data pipeline's dependencies
+# (pyproject.toml).
+-e .
+pytest>=8
+pytest-asyncio>=0.23
+respx>=0.21
+httpx2>=2.0
+onnx>=1.17
+# MLflow client for the tests of src/utils/mlflow_utils.py (tests/utils), on a temporary
+# SQLite store (alembic creates its tables). Same version as the server and the training venv
+# (src/models/requirements-train.txt installs the full package).
+mlflow-skinny==3.17.2
+alembic>=1.13,<2
+# Generation benchmark (src/evaluation/ragas_evaluation.py): RAGAS, pinned (its
+# metrics and prompts change between versions; the scores of docs/module2/results.md are from 0.4.4).
+ragas==0.4.4
+# Model comparison (src/models/detection, classification): Optuna search spaces and the
+# notebook generator are tested here (same Optuna version as the training venv and Kaggle).
+optuna==5.0.0
+nbformat>=5.10
+# Summary notebooks (notebooks/module1, notebooks/module2): executed with this venv
+# (jupyter nbconvert --execute), charts with matplotlib.
+nbconvert>=7.16
+nbclient>=0.10
+ipykernel>=6.29
+matplotlib>=3.9
+# Medicine box photos (src/data/medicine_boxes.py): anonymous Hugging Face download.
+# Below 2.0: fastembed (backend/requirements.txt) needs huggingface_hub<2.
+huggingface_hub>=1.33,<2
+# Orchestrator (src/orchestration, docs/orchestration.md): same version as the `prefect`
+# service of docker-compose.yml (client and server must agree). Its tests start a temporary
+# local Prefect server (prefect.testing), no network.
+prefect==3.9.8
+ruff>=0.5
+# The module guide's linters (.flake8, [tool.black] in pyproject.toml); black's stable
+# style only changes once a year, so the major version is pinned.
+flake8>=7,<8
+black>=26.1,<27
+mypy>=1.10
+pre-commit>=3.7
+types-PyYAML

@@ -1,0 +1,96 @@
+# Unit tests of the alert rules (rules/tujya.yml), run by promtool from the Prometheus image:
+#   docker run --rm -v "$PWD/infra/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+#     prom/prometheus:v3.17.0 test rules /etc/prometheus/tests/tujya_test.yml
+# (tests/test_monitoring_stack.py runs it when Docker is there.)
+
+rule_files:
+  - ../rules/tujya.yml
+
+evaluation_interval: 15s
+
+tests:
+  # Brightness drifts (PSI 0.9 with KS p 0.0001) from the start; contrast has a large PSI but
+  # a KS p-value of 0.5 (not significant), like the API it does not alert. The thresholds
+  # are those of params.yaml.
+  - interval: 15s
+    input_series:
+      - series: 'tujya_drift_psi{job="backend", instance="backend:8000", statistic="brightness"}'
+        values: "0.9x40"
+      - series: 'tujya_drift_ks_pvalue{job="backend", instance="backend:8000", statistic="brightness"}'
+        values: "0.0001x40"
+      - series: 'tujya_drift_psi{job="backend", instance="backend:8000", statistic="contrast"}'
+        values: "0.6x40"
+      - series: 'tujya_drift_ks_pvalue{job="backend", instance="backend:8000", statistic="contrast"}'
+        values: "0.5x40"
+      - series: 'tujya_drift_psi{job="backend", instance="backend:8000", statistic="sharpness"}'
+        values: "0.05x40"
+      - series: 'tujya_drift_ks_pvalue{job="backend", instance="backend:8000", statistic="sharpness"}'
+        values: "0.0001x40"
+      - series: 'tujya_drift_psi_drift_threshold{job="backend", instance="backend:8000"}'
+        values: "0.25x40"
+      - series: 'tujya_drift_ks_alpha{job="backend", instance="backend:8000"}'
+        values: "0.01x40"
+      - series: 'up{job="backend", instance="backend:8000"}'
+        values: "1x40"
+    alert_rule_test:
+      # Pending, not firing, before 5 minutes.
+      - eval_time: 4m
+        alertname: DataDriftDetected
+        exp_alerts: []
+      # Firing after 5 minutes, for brightness only.
+      - eval_time: 6m
+        alertname: DataDriftDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: backend
+              instance: backend:8000
+              statistic: brightness
+            exp_annotations:
+              summary: "Data drift on brightness (PSI 0.90)"
+              description: >-
+                The scanned photos differ from the reference photos on brightness
+                for more than 5 minutes (PSI at or above psi_drift with a KS p-value under
+                ks_alpha). Check GET /monitoring/drift and the Monitoring page; a lasting drift
+                is a reason to retrain (docs/orchestration.md, retraining flow).
+      - eval_time: 6m
+        alertname: BackendDown
+        exp_alerts: []
+
+  # The drift ends after 3 minutes: the alert never fires.
+  - interval: 15s
+    input_series:
+      - series: 'tujya_drift_psi{job="backend", instance="backend:8000", statistic="brightness"}'
+        values: "0.9x12 0.02x30"
+      - series: 'tujya_drift_ks_pvalue{job="backend", instance="backend:8000", statistic="brightness"}'
+        values: "0.0001x12 0.6x30"
+      - series: 'tujya_drift_psi_drift_threshold{job="backend", instance="backend:8000"}'
+        values: "0.25x42"
+      - series: 'tujya_drift_ks_alpha{job="backend", instance="backend:8000"}'
+        values: "0.01x42"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DataDriftDetected
+        exp_alerts: []
+
+  # The API stops answering the scrape.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="backend", instance="backend:8000"}'
+        values: "1x4 0x20"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: BackendDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BackendDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: backend
+              instance: backend:8000
+            exp_annotations:
+              summary: "The Tujya API is unreachable"
+              description: >-
+                Prometheus could not scrape http://backend:8000/metrics for 1 minute.
+                `docker compose ps backend` and `docker compose logs backend` give the reason.

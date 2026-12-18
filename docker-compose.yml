@@ -1,0 +1,375 @@
+# Tujya, the whole app in one command:
+#
+#   docker compose up -d --build
+#
+#   http://localhost:8080        web app (nginx: React build; /api, /docs, /openapi.json -> backend)
+#   http://localhost:8000/docs   API directly (Swagger)
+#   http://localhost:5000        MLflow UI          localhost:5432  PostgreSQL + pgvector
+#   http://localhost:6333/dashboard  Qdrant (RAG chunks, payload and vectors)
+#   http://localhost:8081        Adminer: PostgreSQL in the browser (server `postgres`)
+#   http://localhost:11434       Ollama (local LLM and embeddings, GPU if available)
+#   http://localhost:4200        Prefect UI: runs of the flows (docs/orchestration.md)
+#   http://localhost:9090        Prometheus: metrics and alerts (docs/monitoring.md)
+#   http://localhost:3000        Grafana: the "Tujya" dashboard (anonymous viewer)
+#   http://localhost:5001        local Docker registry of the app images (docs/delivery.md)
+#
+#   docker compose down          # keeps the volumes; `down -v` deletes them
+#
+# Strictly local (README.md): every published port is bound to 127.0.0.1, so nothing is
+# reachable from another machine. Inside the containers, servers listen on 0.0.0.0 only on
+# the private Docker network, which is what the 127.0.0.1 host ports forward to.
+#
+# Before the first start, on the host (README.md):
+#   - `dvc pull` or the data steps, so data/processed/pharma/*.csv and data/raw/c3pi/images exist;
+#   - `python -m src.models.registry publish` (training venv, .venv-train) to fill models/ from the Model Registry.
+# `pharma-init` reloads the medicine tables from data/processed/pharma on every start, then exits;
+# `rag-init` pulls the Ollama models (first start only) and indexes
+# data/processed/rag/corpus_v2 (corpus of the 380 classes, DVC stage spark_rag) in Qdrant.
+#
+# Credentials are development defaults; override them in the shell or in a compose
+# `.env` file (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT, MLFLOW_PORT,
+# ADMINER_PORT, PREFECT_PORT, PROMETHEUS_PORT, GRAFANA_PORT, GRAFANA_ADMIN_PASSWORD,
+# REGISTRY_PORT, BACKEND_IMAGE, FRONTEND_IMAGE).
+# Environments (docs/delivery.md): infra/compose/docker-compose.{dev,staging,prod}.yml are
+# laid over this file with `-f`. The project name (containers, volumes, image names) is
+# COMPOSE_PROJECT_NAME (.env, see .env.example).
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tujya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tujya}
+      POSTGRES_DB: ${POSTGRES_DB:-tujya}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on an empty volume: pgvector extension and the mlflow database.
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  mlflow:
+    build: ./infra/mlflow
+    image: ${COMPOSE_PROJECT_NAME:-tujya}-mlflow:3.17.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri postgresql+psycopg2://${POSTGRES_USER:-tujya}:${POSTGRES_PASSWORD:-tujya}@postgres:5432/mlflow
+      --artifacts-destination /mlartifacts
+      --serve-artifacts
+      --allowed-hosts "localhost,localhost:*,127.0.0.1,127.0.0.1:*,mlflow,mlflow:*"
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlartifacts:/mlartifacts
+    restart: unless-stopped
+
+  # One-shot: (re)build the medicine tables from config/ and data/processed/pharma, then exit.
+  pharma-init:
+    image: ${BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-tujya}-backend:local}
+    # The API imports the module packages, so its build context is the repository root
+    # (allow-list: backend/Dockerfile.dockerignore).
+    build: &backend-build
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.pharma_loader"]
+    environment: &backend-env
+      TUJYA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tujya}:${POSTGRES_PASSWORD:-tujya}@postgres:5432/${POSTGRES_DB:-tujya}
+      TUJYA_PHARMA_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tujya}:${POSTGRES_PASSWORD:-tujya}@postgres:5432/${POSTGRES_DB:-tujya}
+      # Module 2: the agent's LLM and embeddings (docs/module2/README.md)
+      TUJYA_OLLAMA_URL: http://ollama:11434
+      TUJYA_QDRANT_URL: http://qdrant:6333
+      # fastembed models (Qdrant/bm25, rerankers), downloaded once.
+      TUJYA_RAG_MODEL_CACHE_DIR: /tujya/cache/fastembed
+      TUJYA_LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+      # Structured logs (backend/app/logs.py): one JSON object per line on stdout, with the
+      # request id; the dev overlay switches to readable text and DEBUG.
+      TUJYA_LOG_FORMAT: json
+      TUJYA_LOG_LEVEL: INFO
+    volumes: &backend-mounts
+      # The image keeps the repository layout under /tujya: these are the default paths.
+      - ./config:/tujya/config:ro
+      - ./data/processed/pharma:/tujya/data/processed/pharma:ro
+      - ./data/raw/c3pi/images:/tujya/data/raw/c3pi/images:ro
+      # Grad-CAM of the demo gallery (DVC stage gradcam_gallery); empty = none shown.
+      - ./data/processed/c3pi/gradcam:/tujya/data/processed/c3pi/gradcam:ro
+      - ./data/processed/c3pi/drift:/tujya/data/processed/c3pi/drift:ro
+      - ./data/processed/rag/corpus_v2:/tujya/data/processed/rag/corpus_v2:ro
+      - ./models:/tujya/models:ro
+      - fastembed:/tujya/cache/fastembed
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot: pull the Ollama models if missing, then (re)index the RAG corpus in Qdrant.
+  # Idempotent: an unchanged corpus is not embedded again. The backend does not wait for it
+  # (scan and interactions work without it; /api/chat answers 503 until the index exists).
+  rag-init:
+    image: ${BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-tujya}-backend:local}
+    build: *backend-build
+    command: ["python", "-m", "src.rag.vector_store", "index", "--pull"]
+    environment: *backend-env
+    volumes: *backend-mounts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    image: ${BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-tujya}-backend:local}
+    build: *backend-build
+    environment: *backend-env
+    volumes: *backend-mounts
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pharma-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+    restart: unless-stopped
+
+  # Web UI of PostgreSQL (http://localhost:8081): System "PostgreSQL", Server "postgres",
+  # Username and Password = POSTGRES_USER / POSTGRES_PASSWORD, Database "tujya" (app tables)
+  # or "mlflow" (MLflow tracking). No credential is stored here: they are typed at login.
+  adminer:
+    image: adminer:6.3.1
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "127.0.0.1:${ADMINER_PORT:-8081}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Vector database of the RAG: collection tujya_chunks_v2 (tujya_chunks = the corpus of the
+  # 150 first classes, kept for the benchmarks), one point per chunk with its
+  # metadata as payload. The web dashboard (http://localhost:6333/dashboard) shows the
+  # points, their payload and vectors, and runs filtered searches. Telemetry off.
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant:/qdrant/storage
+    healthcheck:
+      # The image has no curl or wget: bash opens the port and asks /readyz.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Local LLM and embeddings (Module 2). GPU through Docker Desktop + WSL2 (NVIDIA); on a
+  # machine without one: `docker compose -f docker-compose.yml -f infra/ollama/cpu.yml up -d`.
+  # Models live in the `ollama` volume: `docker compose exec ollama ollama pull <model>`.
+  ollama:
+    image: ollama/ollama:0.40.12
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-${COMPOSE_PROJECT_NAME:-tujya}-frontend:local}
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Orchestrator (docs/orchestration.md): Prefect server, its API and UI on
+  # http://localhost:4200. It only stores and shows the runs; the flows (src/orchestration) run
+  # on the host, where dvc and the data are: `python -m src.orchestration.serve` with
+  # PREFECT_API_URL=http://127.0.0.1:4200/api. Its own SQLite database lives in the `prefect`
+  # volume (PostgreSQL is left alone: its init scripts only run on an empty volume).
+  prefect:
+    image: prefecthq/prefect:3.9.8-python3.12
+    command: ["prefect", "server", "start", "--host", "0.0.0.0", "--port", "4200"]
+    environment:
+      # Address the browser uses to reach the API (the UI is served by the same process).
+      PREFECT_UI_API_URL: http://127.0.0.1:${PREFECT_PORT:-4200}/api
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+      PREFECT_HOME: /root/.prefect
+    ports:
+      - "127.0.0.1:${PREFECT_PORT:-4200}:4200"
+    volumes:
+      - prefect:/root/.prefect
+    healthcheck:
+      # The image has Python but no curl: ask the API's health endpoint.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  # Monitoring of the system (docs/monitoring.md): Prometheus scrapes the API's /metrics
+  # (no sign-in: it is only reachable on this private network and on 127.0.0.1) every 15 s,
+  # and evaluates the alert rules (drift, API down): http://localhost:9090/alerts.
+  # Configuration and rules are versioned in infra/prometheus; the time series live in the
+  # `prometheus` volume, kept 15 days (PROMETHEUS_RETENTION).
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Dashboards (http://localhost:3000): the Prometheus datasource and the "Tujya" dashboard
+  # are provisioned from infra/grafana (nothing is set up by hand in the UI). Anonymous
+  # access with the Viewer role, for the demo: the port is bound to 127.0.0.1, so only this
+  # machine reaches it. The admin account (GRAFANA_ADMIN_PASSWORD, development default) is
+  # only needed to explore; the provisioned dashboard cannot be overwritten from the UI.
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/tujya.json
+      GF_SERVER_ROOT_URL: http://localhost:${GRAFANA_PORT:-3000}/
+      # Nothing leaves the machine: no usage report, no update or news check.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Local Docker registry of the app images (docs/delivery.md): tools/push_images.sh builds,
+  # tags (Git version and `latest`) and pushes the backend and frontend images here; staging
+  # and prod (infra/compose) pull them by their version tag, and a rollback restarts on the
+  # previous tag. Images in the `registry` volume. Its metrics are on a debug port that only
+  # Prometheus reaches (not published).
+  registry:
+    image: registry:2.8.3
+    environment:
+      REGISTRY_HTTP_DEBUG_ADDR: ":5002"
+      REGISTRY_HTTP_DEBUG_PROMETHEUS_ENABLED: "true"
+      REGISTRY_HTTP_DEBUG_PROMETHEUS_PATH: /metrics
+    ports:
+      - "127.0.0.1:${REGISTRY_PORT:-5001}:5000"
+    volumes:
+      - registry:/var/lib/registry
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/v2/"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Big Data: a Spark standalone cluster, one master and
+  # one worker, for the PySpark jobs of src/data/spark (C3PI index, quality, split,
+  # augmentation, RAG corpus). Not part of the app: it starts only with its profile,
+  #   docker compose --profile spark up -d spark-master spark-worker
+  # and the jobs are submitted with `python -m src.data.spark.submit <job>` (or `dvc repro`).
+  # UIs on the host: master http://localhost:8090, worker http://localhost:8091, running
+  # application http://localhost:4040 (the driver runs in the master container).
+  spark-master:
+    build: ./infra/spark
+    image: ${COMPOSE_PROJECT_NAME:-tujya}-spark:4.1.1
+    profiles: ["spark"]
+    hostname: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master",
+              "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    environment: &spark-env
+      PYTHONPATH: /opt/tujia:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+      SPARK_NO_DAEMONIZE: "true"
+    ports:
+      - "127.0.0.1:${SPARK_UI_PORT:-8090}:8080"
+      - "127.0.0.1:${SPARK_APP_UI_PORT:-4040}:4040"
+    # The repository (code, params.yaml, data/ and config/splits/) at the same path in every
+    # Spark container, so the driver and the executors see the same files.
+    volumes: &spark-mounts
+      - .:/opt/tujia
+    restart: unless-stopped
+
+  spark-worker:
+    image: ${COMPOSE_PROJECT_NAME:-tujya}-spark:4.1.1
+    profiles: ["spark"]
+    hostname: spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker",
+              "spark://spark-master:7077", "--cores", "${SPARK_WORKER_CORES:-8}",
+              "--memory", "${SPARK_WORKER_MEMORY:-8g}", "--webui-port", "8081"]
+    environment: *spark-env
+    ports:
+      - "127.0.0.1:${SPARK_WORKER_UI_PORT:-8091}:8081"
+    volumes: *spark-mounts
+    depends_on:
+      - spark-master
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  mlartifacts:
+  ollama:
+  qdrant:
+  fastembed:
+  prefect:
+  prometheus:
+  grafana:
+  registry:

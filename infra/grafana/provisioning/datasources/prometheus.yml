@@ -1,0 +1,15 @@
+# Grafana datasource, provisioned at start-up (docker-compose.yml `grafana`, docs/monitoring.md):
+# nothing is configured by hand in the UI. The dashboards refer to it by its uid.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy                 # Grafana's server queries it on the Docker network
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s           # the scrape interval of infra/prometheus/prometheus.yml
+      httpMethod: POST

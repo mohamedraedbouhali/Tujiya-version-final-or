@@ -1,0 +1,44 @@
+# Prometheus of the `prometheus` service (docker-compose.yml, docs/monitoring.md).
+# Mounted read-only at /etc/prometheus/prometheus.yml; the alert rules are in rules/.
+#   UI: http://localhost:9090 (Graph, Alerts, Status > Targets), bound to 127.0.0.1 only.
+#
+# Every target is reached by its service name on the private Docker network. Prometheus only
+# reads aggregate numbers: the API's /metrics never holds health data (backend/app/metrics.py).
+
+global:
+  scrape_interval: 15s       # the backend every 15 s, as docs/monitoring.md says
+  evaluation_interval: 15s   # the alert rules too
+  external_labels:
+    stack: tujya
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # The Tujya API: HTTP, process and model metrics, and the drift gauges.
+  - job_name: backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["backend:8000"]
+
+  # Prometheus itself (its own health, scrape durations, rule evaluations).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # The services that expose Prometheus metrics of their own: their `up` is the service
+  # health row of the Grafana dashboard. PostgreSQL, MLflow, Ollama and Prefect have no
+  # /metrics endpoint (docs/monitoring.md, Limits); Docker's healthchecks cover them.
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+
+  - job_name: qdrant
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["qdrant:6333"]
+
+  - job_name: registry
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["registry:5002"]   # its debug server (REGISTRY_HTTP_DEBUG_ADDR), not published
